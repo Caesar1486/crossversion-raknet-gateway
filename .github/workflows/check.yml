@@ -22,7 +22,7 @@ jobs:
           bash -n stop.sh
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund --ignore-scripts
+        run: npm install --no-audit --no-fund
 
       - name: Load modules
         run: node -e "require('bedrock-protocol'); require('jsp-raknet'); console.log('deps ok')"
