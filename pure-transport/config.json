@@ -1,0 +1,8 @@
+{
+  "gateway_enabled": false,
+  "listen_port": 19140,
+  "upstream_host": "127.0.0.1",
+  "upstream_port": 19132,
+  "log_file": "connections.log",
+  "verbose": true
+}

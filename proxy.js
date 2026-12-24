@@ -1,0 +1,223 @@
+#!/usr/bin/env node
+'use strict'
+/*
+ * CrossVersion Gateway — 旧版 Bedrock 客户端接入 1.26 BDS 的独立代理。
+ * 只监听旧客户端端口；新客户端请直连 BDS。
+ * 设计：下游 Relay Server 终结 1.16 RakNet/CFB8，上游 Client 以 1.26 加密连 BDS，
+ * 登录协议号伪装成 422，让 BDS 内的 crossversion 插件按 422 翻译游戏包。
+ */
+const fs = require('fs')
+const path = require('path')
+const { Relay } = require('bedrock-protocol')
+const { RelayPlayer } = require('bedrock-protocol/src/relay')
+const { Client } = require('bedrock-protocol/src/client')
+const { createSerializer, createDeserializer } = require('bedrock-protocol/src/transforms/serializer')
+
+const authSerializer126 = createSerializer('1.26.60')
+const authDeserializer126 = createDeserializer('1.26.60')
+function makeAuth (self, opts) {
+  // 内部统一用客户端（1.16）坐标系：_pos 由 move_player 直接写入，spawn 初值也换算成客户端坐标。
+  let cpos = self._pos ? { x: self._pos.x, y: self._pos.y, z: self._pos.z } : null
+  if (!cpos && opts.block) {
+    cpos = { x: Number(opts.block.x) + 0.5, y: Number(opts.block.y) + 1.0, z: Number(opts.block.z) + 0.5 }
+  }
+  if (!cpos) cpos = { x: 0.5, y: 136, z: 0.5 }
+  // 客户端坐标 → 服务端坐标（世界底部 -64，眼高 +1.62）
+  const p = { x: cpos.x, y: Number(cpos.y) - 64 + 1.62, z: cpos.z }
+  // 方块坐标原样透传：1.16 客户端发的就是客户端坐标，
+  // 但有些测试工具会直接给服务端坐标，究竟减不减 64 交给插件按玩家实际位置择优。
+  const block = opts.block
+    ? { x: Number(opts.block.x), y: Number(opts.block.y), z: Number(opts.block.z) }
+    : { x: Math.floor(p.x), y: Math.floor(p.y) - 1, z: Math.floor(p.z) }
+  const tick = ++self._tick
+  const params = {
+    pitch: opts.block_action ? 90 : (self._rot?.pitch || 0), yaw: self._rot?.yaw || 0, head_yaw: self._rot?.head_yaw || 0,
+    position: { x: p.x, y: p.y, z: p.z },
+    move_vector: { x: 0, z: 0 }, input_data: opts.input_data || [],
+    input_mode: 1, play_mode: 0, interaction_model: 1,
+    interact_rotation: { x: 0, z: 0 }, tick,
+    delta: { x: 0, y: 0, z: 0 },
+    transaction: null, item_stack_request: null,
+    block_action: opts.block_action ? [{ action: opts.block_action, position: block, face: opts.face || 0 }] : null,
+    vehicle_rotation: null, predicted_vehicle: null,
+    analogue_move_vector: { x: 0, z: 0 }, camera_orientation: { x: 0, y: 0, z: 0 },
+    raw_move_vector: { x: 0, z: 0 }
+  }
+  try {
+    const buf = authSerializer126.createPacketBuffer({ name: 'player_auth_input', params })
+    self.upstream?.sendBuffer(buf, true)
+    logLine({ event: 'auth', address: self.connection.address, tick, pos: { x: p.x, y: Number(p.y.toFixed(2)), z: p.z }, action: opts.block_action || 'move', block: opts.block_action ? block : null })
+  } catch (e) {
+    logLine({ event: 'auth_error', address: self.connection.address, error: e.stack || String(e) })
+  }
+}
+
+const ROOT = __dirname
+const cfgPath = process.env.GATEWAY_CONFIG || path.join(ROOT, 'config.json')
+const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+if (!cfg.gateway_enabled) {
+  console.log('[gateway] gateway_enabled=false，退出')
+  process.exit(0)
+}
+const logPath = path.join(ROOT, cfg.log_file || 'connections.log')
+function logLine (obj) {
+  const line = JSON.stringify({ ts: new Date().toISOString(), ...obj })
+  fs.appendFileSync(logPath, line + '\n')
+  if (cfg.verbose) console.log('[gateway]', line)
+}
+
+// 上游 Client：加密/协议数据仍用 1.26，只把登录协议号改成 422，
+// BDS 的 crossversion 插件会把它改回 2225，并按 422 翻译下行包。
+const origConnect = Client.prototype.connect
+Client.prototype.connect = function () {
+  const w = this.write.bind(this)
+  this.write = (name, params) => {
+    if (name === 'login') params = { ...params, protocol_version: cfg.login_protocol || 2225 }
+    return w(name, params)
+  }
+  return origConnect.call(this)
+}
+
+class GatewayPlayer extends RelayPlayer {
+  constructor (server, conn) {
+    super(server, conn)
+    this._connectedAt = Date.now()
+    this._logged = false
+    this._pos = null
+    this._rot = { pitch: 0, yaw: 0, head_yaw: 0 }
+    this._tick = 0
+    this._breaking = null
+    this._breakStart = false
+    this._breakStop = false
+    logLine({ event: 'connect', address: conn.address, raknet: Number(conn.version || 10), client_version: cfg.downstream_version || '1.16.201', protocol: null })
+    this.once('close', (reason) => {
+      if (this._authTimer) { clearInterval(this._authTimer); this._authTimer = null }
+      logLine({ event: 'disconnect', address: conn.address, raknet: Number(conn.version || 10), client_version: cfg.downstream_version || '1.16.201', protocol: cfg.login_protocol || 2225, ms: Date.now() - this._connectedAt, reason: String(reason || '') })
+    })
+  }
+
+  _pumpAuth () {
+    if (!this._rid) return
+    let action = null
+    let block = null
+    let face = 0
+    if (this._breakStop && this._breaking) {
+      action = 'stop_break'; block = this._breaking.block; face = this._breaking.face
+      this._breakStop = false; this._breaking = null
+    } else if (this._breaking && this._breakStart) {
+      action = 'start_break'; block = this._breaking.block; face = this._breaking.face
+      this._breakStart = false
+    }
+    makeAuth(this, {
+      input_data: action ? ['block_action'] : [],
+      block_action: action,
+      block: block || undefined,
+      face
+    })
+  }
+
+  readPacket (packet) {
+    // 只允许旧 RakNet；新客户端直连 BDS，不走这里
+    const rv = Number(this.connection.version || 0)
+    if (rv && rv >= 11) { this.disconnect('This gateway is for legacy RakNet clients only'); return }
+    try {
+      const d = this.server.deserializer.parsePacketBuffer(packet)
+      const name = d.data.name
+      const p = d.data.params || {}
+      if (name === 'login') {
+        const proto = p.protocol_version
+        logLine({ event: 'login', address: this.connection.address, raknet: Number(this.connection.version || 10), client_version: cfg.downstream_version || '1.16.201', protocol: proto })
+      }
+      if (name === 'resource_pack_client_response') {
+        this.upstream?.queue('resource_pack_client_response', { response_status: 3, resourcepackids: [] })
+        return
+      }
+      // 1.16 的移动/动作在 1.26 服务端已改走 PlayerAuthInput；网关只做传输层映射，
+      // 业务包仍由 crossversion 插件处理。动作包没有可改 ID 的事件入口，只能在这里换包。
+      if (name === 'move_player') {
+        this._pos = { x: p.position.x, y: p.position.y, z: p.position.z }
+        this._rot = { pitch: p.pitch || 0, yaw: p.yaw || 0, head_yaw: p.head_yaw || 0 }
+        return
+      }
+      if (name === 'player_action') {
+        const act = String(p.action)
+        if (act === 'start_break' || act === '0') {
+          this._breaking = { block: p.position, face: p.face }
+          this._breakStart = true
+          this._breakStop = false
+        } else if (act === 'continue_break' || act === '18') {
+          if (!this._breaking) this._breaking = { block: p.position, face: p.face }
+        } else if (act === 'stop_break' || act === '2') {
+          this._breakStop = true
+        }
+        return
+      }
+    } catch (e) { /* fall through */ }
+    return super.readPacket(packet)
+  }
+
+  readUpstream (packet) {
+    try {
+      const d = this.server.deserializer.parsePacketBuffer(packet)
+      if (d.data.name === 'start_game') {
+        const p = d.data.params
+        this._rid = Number(p.runtime_entity_id)
+        const sp = p.spawn_position
+        if (sp) {
+          // 插件下发的 422 StartGame 已经是客户端坐标（地表 ~136）；若拿到服务端坐标（<100）就补 64，
+          // 避免 _pos 在两种坐标系之间来回跳。
+          let sy = Number(sp.y)
+          if (sy < 100) sy += 64
+          this._pos = { x: Number(sp.x) + 0.5, y: sy + 1.0, z: Number(sp.z) + 0.5 }
+        }
+        const ct = p.current_tick
+        this._tick = Number(Array.isArray(ct) ? ct[ct.length - 1] : (ct ?? this._tick ?? 0))
+        if (!this._tick) this._tick = 3568000
+        // 1.16 的 set_local_player_as_initialized 不能直接透传给 1.26；
+        // 用 1.26 serializer 补一个，否则 BDS 不进入可交互状态，动作会被静默忽略。
+        try {
+          const buf = authSerializer126.createPacketBuffer({ name: 'set_local_player_as_initialized', params: { runtime_entity_id: Number(p.runtime_entity_id) } })
+          this.upstream?.sendBuffer(buf, true)
+          logLine({ event: 'auth_initialized', address: this.connection.address, rid: Number(p.runtime_entity_id) })
+        } catch (e) { logLine({ event: 'auth_init_error', address: this.connection.address, error: String(e) }) }
+        logLine({ event: 'auth_start_game', address: this.connection.address, pos: this._pos, tick: this._tick })
+        if (this._authTimer) clearInterval(this._authTimer)
+        this._authTimer = setInterval(() => this._pumpAuth(), 50)
+      }
+      if (d.data.name === 'resource_pack_stack') {
+        this.upstream?.queue('resource_pack_client_response', { response_status: 4, resourcepackids: [] })
+        return
+      }
+    } catch (e) { /* drop unparsable, never kill the relay */ }
+    try { return super.readUpstream(packet) } catch (e) { /* isolate */ }
+  }
+}
+
+const relay = new Relay({
+  host: cfg.listen_host || '0.0.0.0',
+  port: cfg.listen_port || 19134,
+  version: cfg.downstream_version || '1.16.201',
+  offline: true,
+  upstreamVersion: cfg.upstream_version || '1.26.60',
+  destination: { host: cfg.upstream_host || '127.0.0.1', port: cfg.upstream_port || 19132, offline: true },
+  logging: !!cfg.packet_log,
+  omitParseErrors: true,
+  relayPlayer: GatewayPlayer
+})
+
+relay.on('join', (down, up) => {
+  logLine({ event: 'upstream_join', address: down.connection.address, raknet: Number(down.connection.version || 10),
+    protocol: up.options?.protocolVersion, version: up.options?.version, handshake_ms: Date.now() - down._connectedAt,
+    upstream: cfg.upstream_version })
+  up.serializer = createSerializer(cfg.downstream_version || '1.16.201')
+  up.deserializer = createDeserializer(cfg.downstream_version || '1.16.201')
+  up.on('error', (e) => logLine({ event: 'upstream_error', address: down.connection.address, error: e.message }))
+  up.on('close', (r) => logLine({ event: 'upstream_close', address: down.connection.address, reason: String(r || '') }))
+})
+relay.on('error', (e) => logLine({ event: 'relay_error', error: e.stack || String(e) }))
+process.on('uncaughtException', (e) => logLine({ event: 'uncaught', error: e.stack || String(e) }))
+process.on('unhandledRejection', (e) => logLine({ event: 'unhandled', error: String(e) }))
+
+relay.listen()
+console.log(`[gateway] listening ${cfg.listen_host || '0.0.0.0'}:${cfg.listen_port || 19134} -> ${cfg.upstream_host || '127.0.0.1'}:${cfg.upstream_port || 19132}`)
+logLine({ event: 'start', listen: cfg.listen_port, upstream: cfg.upstream_port, downstream: cfg.downstream_version, upstream_version: cfg.upstream_version })

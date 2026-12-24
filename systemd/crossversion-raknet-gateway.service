@@ -1,0 +1,14 @@
+[Unit]
+Description=CrossVersion RakNet 10/11 Gateway
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/crossversion-raknet-gateway
+ExecStart=/usr/bin/node proxy.js
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target

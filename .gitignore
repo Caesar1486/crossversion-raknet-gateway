@@ -1,0 +1,9 @@
+node_modules/
+plugins/
+
+# 运行期
+connections.log
+gateway.out
+*.log
+*_packetReadError.txt
+*.bak_*

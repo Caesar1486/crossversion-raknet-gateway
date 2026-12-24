@@ -1,0 +1,28 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check
+        run: |
+          node --check proxy.js
+          node --check pure-transport/proxy.js
+          bash -n start.sh
+          bash -n stop.sh
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --ignore-scripts
+
+      - name: Load modules
+        run: node -e "require('bedrock-protocol'); require('jsp-raknet'); console.log('deps ok')"
