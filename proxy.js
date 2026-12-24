@@ -9,9 +9,25 @@
 const fs = require('fs')
 const path = require('path')
 const { Relay } = require('bedrock-protocol')
-const { RelayPlayer } = require('bedrock-protocol/src/relay')
 const { Client } = require('bedrock-protocol/src/client')
 const { createSerializer, createDeserializer } = require('bedrock-protocol/src/transforms/serializer')
+
+// bedrock-protocol 3.59.0 的 src/relay.js 定义了 RelayPlayer 却没导出（只导出 Relay）。
+// 开发机上曾手工改过 node_modules；全新 npm install 没有这个改动，这里运行时补导出。
+function loadRelayPlayer () {
+  const mod = require('bedrock-protocol/src/relay')
+  if (mod.RelayPlayer) return mod.RelayPlayer
+  const Module = require('module')
+  const file = require.resolve('bedrock-protocol/src/relay')
+  const src = fs.readFileSync(file, 'utf8')
+    .replace(/module\.exports\s*=\s*\{\s*Relay\s*\}\s*;?\s*$/, 'module.exports = { Relay, RelayPlayer }\n')
+  const m = new Module(file, module)
+  m.filename = file
+  m.paths = Module._nodeModulePaths(path.dirname(file))
+  m._compile(src, file)
+  return m.exports.RelayPlayer
+}
+const RelayPlayer = loadRelayPlayer()
 
 const authSerializer126 = createSerializer('1.26.60')
 const authDeserializer126 = createDeserializer('1.26.60')

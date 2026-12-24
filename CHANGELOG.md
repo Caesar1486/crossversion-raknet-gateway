@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1] - 2026-12-24
+
+### Fixed
+
+- 全新 `npm install` 下启动崩溃：`bedrock-protocol@3.59.0` 的 `src/relay.js` 定义了 `RelayPlayer` 但只导出 `Relay`，开发机上曾手工改过 `node_modules`，干净安装没有这个改动。`proxy.js` 现在启动时自己补导出，不依赖改过的依赖包。
+
 ## [1.1.0] - 2026-12-24
 
 首个公开版本。
