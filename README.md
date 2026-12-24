@@ -2,18 +2,18 @@
 
 1.16.201（协议 422 / RakNet 10）客户端用的 Node 代理。监听 UDP `19140`，把连接转给 BDS `19132`（1.26.65 / 协议 2225 / RakNet 11）。1.26 客户端继续直连 `19132`。
 
-配套插件：[endstone-crossversion](https://github.com/Caesar1486/endstone-crossversion) 负责 422 ⇄ 2225 的包翻译、地形和挖掘落方块。网关负责 RakNet 10 ↔ 11、Login 协议号、`player_action` → `PlayerAuthInput`。
+配套插件：[EndCross](https://github.com/Caesar1486/endcross) 负责 422 ⇄ 2225 的包翻译、地形和挖掘落方块。网关负责 RakNet 10 ↔ 11、Login 协议号、`player_action` → `PlayerAuthInput`。
 
 ## English
 
 **CrossVersion RakNet Gateway — a Node relay that lets Bedrock 1.16.201 (protocol 422, RakNet 10) clients join a 1.26.65 (protocol 2225, RakNet 11) BDS server.**
 
-The gateway accepts legacy clients on port 19140 and relays them to BDS on 19132. It terminates RakNet 10 / CFB8 downstream, connects upstream as a 1.26 client, rewrites the Login protocol number to 422 (so the [endstone-crossversion](https://github.com/Caesar1486/endstone-crossversion) plugin translates game packets), and synthesizes 1.26 `PlayerAuthInput` packets from 1.16 `player_action` (breaking blocks) at a 50 ms tick. New clients keep connecting to 19132 directly.
+The gateway accepts legacy clients on port 19140 and relays them to BDS on 19132. It terminates RakNet 10 / CFB8 downstream, connects upstream as a 1.26 client, rewrites the Login protocol number to 422 (so the [EndCross](https://github.com/Caesar1486/endcross) plugin translates game packets), and synthesizes 1.26 `PlayerAuthInput` packets from 1.16 `player_action` (breaking blocks) at a 50 ms tick. New clients keep connecting to 19132 directly.
 
 ## 工作方式
 
 ```
-1.16.201 客户端 ──19140──> 本网关 ──19132──> BDS 1.26.65 + endstone-crossversion
+1.16.201 客户端 ──19140──> 本网关 ──19132──> BDS 1.26.65 + EndCross
                             │
                             ├─ 下游：bedrock-protocol Relay，终结 RakNet 10 / CFB8
                             ├─ 上游：1.26 Client 连 BDS，Login.protocol_version = 422
@@ -41,7 +41,7 @@ The gateway accepts legacy clients on port 19140 and relays them to BDS on 19132
 | --- | --- |
 | Node.js | 22（`node --check` / CI 用 22） |
 | 依赖 | `bedrock-protocol@3.59.0`、`jsp-raknet@2.2.0`（见 `package.json`） |
-| 上游 | BDS 1.26.65（协议 2225）+ Endstone 0.11.16 + [endstone-crossversion](https://github.com/Caesar1486/endstone-crossversion) ≥ 1.0.15 |
+| 上游 | BDS 1.26.65（协议 2225）+ Endstone 0.11.16 + [EndCross](https://github.com/Caesar1486/endcross) ≥ 1.0.15 |
 | 端口 | `19140`（旧客户端）、`19132`（BDS，需可达） |
 
 ## 安装
@@ -54,7 +54,7 @@ npm install
 
 `npm install` 会装 `bedrock-protocol@3.59.0` 和 `jsp-raknet@2.2.0`。单独起网关没用，BDS 那边要有 crossversion 插件。
 
-**也可以不手动装**：endstone-crossversion ≥ 1.1.0 启用时会自己从本仓库的 Release 拉 zip、`npm install`、在 19140 起 `node proxy.js`，文件放在 `plugins/crossversion/gateway/`。下面的步骤是手动装法。
+**也可以不手动装**：EndCross ≥ 1.1.0 启用时会自己从本仓库的 Release 拉 zip、`npm install`、在 19140 起 `node proxy.js`，文件放在 `plugins/crossversion/gateway/`。下面的步骤是手动装法。
 
 ### 启动 / 停止
 
@@ -176,7 +176,7 @@ crossversion-raknet-gateway/
 - 只支持 1.16.x（RakNet 10 / 协议 422）这一档；1.12 是 RakNet 9，未做。
 - `relay` 模式会终结 Bedrock 加密（下游 CFB8），上游用 1.26 客户端连 BDS；当前只按 BDS `online-mode=false` 验证，`online-mode=true` 需要重新评估账号链。
 - 每个下游连接对应一个独立上游连接，单连接异常不影响其他连接。
-- 游戏包翻译、地形和方块响应在 [endstone-crossversion](https://github.com/Caesar1486/endstone-crossversion) 里，网关不碰这些。
+- 游戏包翻译、地形和方块响应在 [EndCross](https://github.com/Caesar1486/endcross) 里，网关不碰这些。
 
 ## 许可
 
