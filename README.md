@@ -54,7 +54,7 @@ npm install
 
 `npm install` 会装 `bedrock-protocol@3.59.0` 和 `jsp-raknet@2.2.0`。单独起网关没用，BDS 那边要有 crossversion 插件。
 
-**也可以不手动装**：CVStone ≥ 1.1.0 启用时会自己从本仓库的 Release 拉 zip、`npm install`、在 19140 起 `node proxy.js`，文件放在 `plugins/crossversion/gateway/`。下面的步骤是手动装法。
+**也可以不手动装**：CVStone ≥ 1.1.1 启用时会自己从本仓库的 Release 拉 zip、`npm install`、在 19140 起 `node proxy.js`，文件放在 `plugins/cvstone/gateway/`（CVLamina 那边是 `mods/CVLamina/gateway/`）。下面的步骤是手动装法。
 
 ### 启动 / 停止
 
@@ -149,7 +149,7 @@ bash stop.sh
 | --- | --- |
 | `缺少依赖：请先在 … 执行 npm install` | 在网关目录跑 `npm install` |
 | 1.16 客户端进服后被踢 `kicked_for_exploit(56)` | 客户端没走 19140（直连了 19132），或 BDS 没加载 crossversion 插件 |
-| `start_game=false` / 一直加载地形 | 上游 19132 没启动，或插件没启用（`/xv stats` 看统计） |
+| `start_game=false` / 一直加载地形 | 上游 19132 没启动，或插件没启用（`/cv stats` 看统计） |
 | `auth_error` 或上游握手失败 | `upstream_version` 与 BDS 实际版本不匹配；改回 `1.26.60` 再试 |
 | 能进服但看不到方块 | 插件侧地形转换失败，看 BDS 日志里 `[crossversion]` 的回退记录 |
 | `Failed to bind server on [0.0.0.0]/19140` | UDP 19140 被占：`ss -lunp | grep 19140` 或先 `bash stop.sh` |
