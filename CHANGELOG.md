@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.1.3] - 2026-12-25
+
+### Changed
+
+- `auth` 日志降频：没有方块动作时每玩家每秒最多记一条（原来每 50 ms 一条，同步写盘，日志一天能涨几百 MB）。逻辑不变，只是不再把每次心跳都写进 `connections.log`。
+
 ## [1.1.2] - 2026-12-25
 
 ### Fixed

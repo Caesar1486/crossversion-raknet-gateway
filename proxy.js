@@ -61,7 +61,12 @@ function makeAuth (self, opts) {
   try {
     const buf = authSerializer126.createPacketBuffer({ name: 'player_auth_input', params })
     self.upstream?.sendBuffer(buf, true)
-    logLine({ event: 'auth', address: self.connection.address, tick, pos: { x: p.x, y: Number(p.y.toFixed(2)), z: p.z }, action: opts.block_action || 'move', block: opts.block_action ? block : null })
+    // auth 每 50ms 一次，逐条落盘一天能写几百 MB；没有方块动作时一秒最多记一条
+    const now = Date.now()
+    if (opts.block_action || now - (self._lastAuthLog || 0) >= 1000) {
+      self._lastAuthLog = now
+      logLine({ event: 'auth', address: self.connection.address, tick, pos: { x: p.x, y: Number(p.y.toFixed(2)), z: p.z }, action: opts.block_action || 'move', block: opts.block_action ? block : null })
+    }
   } catch (e) {
     logLine({ event: 'auth_error', address: self.connection.address, error: e.stack || String(e) })
   }
@@ -104,6 +109,7 @@ class GatewayPlayer extends RelayPlayer {
     this._breaking = null
     this._breakStart = false
     this._breakStop = false
+    this._lastAuthLog = 0
     logLine({ event: 'connect', address: conn.address, raknet: Number(conn.version || 10), client_version: cfg.downstream_version || '1.16.201', protocol: null })
     this.once('close', (reason) => {
       if (this._authTimer) { clearInterval(this._authTimer); this._authTimer = null }
