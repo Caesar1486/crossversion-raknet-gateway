@@ -133,7 +133,7 @@ bash stop.sh
 | 1.16.201 经 19140 → 19132 | `start_game=true spawn=true chunks=390`，区块平均 2662 字节、首块 1439（真实地形） |
 | 1.26.60 直连 19132 | `start_game=true spawn=true chunks=390`，不经过网关 |
 | 挖掘 | `start_break (-24,71,-68)` → 插件日志 `[dig] start (-24, 71, -68) face=0` → `[dig] 破坏 minecraft:grass_block @(-24,71,-68)` → `UpdateBlock` + `AddItemEntity`；同一坐标连测两次（第二次方块已空，收到拒绝日志） |
-| 干净安装（v1.1.1） | `npm install` 后 `node proxy.js` 正常监听 UDP 19140 |
+| 干净安装（v1.1.2） | `npm install` 后 `node proxy.js` 正常监听 UDP 19140；1.16.201 经 19140 进服拿到 `start_game`，挖 `(-89,62,32)` 的 grass_block → 插件日志 `[dig] 破坏 minecraft:grass_block`，收到 `UpdateBlock` + `AddItemEntity` |
 | `pos.y` 稳定性 | 最近 350 条 `auth` 日志 `y=74.62`，tick 每次 +1，50 ms 一条 |
 | 真机 1.16.201 | 未做 |
 

@@ -3,6 +3,12 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [1.1.2] - 2026-12-25
+
+### Fixed
+
+- 干净安装下上游连接被 BDS 断开（`Server closed connection: 25`）：`bedrock-protocol@3.59.0` 的 `Relay` 建上游 Client 时用的是 `this.options.version`（1.16.201），`config.json` 里的 `upstream_version`（1.26.60）没生效。`proxy.js` 启动时把 `src/relay.js` 这一行改成 `this.options.upstreamVersion || this.options.version`，和 `RelayPlayer` 导出一起在 require 前补好，不依赖手工改过的 `node_modules`。
+
 ## [1.1.1] - 2026-12-24
 
 ### Fixed

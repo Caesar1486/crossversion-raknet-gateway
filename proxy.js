@@ -8,26 +8,25 @@
  */
 const fs = require('fs')
 const path = require('path')
+
+// bedrock-protocol@3.59.0 的 src/relay.js 有两处要补，干净 npm install 的包没有：
+//   1. RelayPlayer 定义了但没导出（只导出 Relay）；
+//   2. 建上游 Client 时版本用的是 this.options.version（下游 1.16），没读 upstreamVersion。
+// 在 require 之前直接改 node_modules 里的这个文件，只改这两行。
+function patchBedrockProtocol () {
+  const file = require.resolve('bedrock-protocol/src/relay.js')
+  const raw = fs.readFileSync(file, 'utf8')
+  const src = raw
+    .replace(/module\.exports\s*=\s*\{\s*Relay\s*\}\s*;?\s*$/, 'module.exports = { Relay, RelayPlayer }\n')
+    .replace(/\bversion:\s*this\.options\.version\b,/, 'version: this.options.upstreamVersion || this.options.version,')
+  if (src !== raw) fs.writeFileSync(file, src)
+}
+patchBedrockProtocol()
+
 const { Relay } = require('bedrock-protocol')
 const { Client } = require('bedrock-protocol/src/client')
 const { createSerializer, createDeserializer } = require('bedrock-protocol/src/transforms/serializer')
-
-// bedrock-protocol 3.59.0 的 src/relay.js 定义了 RelayPlayer 却没导出（只导出 Relay）。
-// 开发机上曾手工改过 node_modules；全新 npm install 没有这个改动，这里运行时补导出。
-function loadRelayPlayer () {
-  const mod = require('bedrock-protocol/src/relay')
-  if (mod.RelayPlayer) return mod.RelayPlayer
-  const Module = require('module')
-  const file = require.resolve('bedrock-protocol/src/relay')
-  const src = fs.readFileSync(file, 'utf8')
-    .replace(/module\.exports\s*=\s*\{\s*Relay\s*\}\s*;?\s*$/, 'module.exports = { Relay, RelayPlayer }\n')
-  const m = new Module(file, module)
-  m.filename = file
-  m.paths = Module._nodeModulePaths(path.dirname(file))
-  m._compile(src, file)
-  return m.exports.RelayPlayer
-}
-const RelayPlayer = loadRelayPlayer()
+const { RelayPlayer } = require('bedrock-protocol/src/relay')
 
 const authSerializer126 = createSerializer('1.26.60')
 const authDeserializer126 = createDeserializer('1.26.60')
