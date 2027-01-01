@@ -16,10 +16,19 @@ const path = require('path')
 function patchBedrockProtocol () {
   const file = require.resolve('bedrock-protocol/src/relay.js')
   const raw = fs.readFileSync(file, 'utf8')
-  const src = raw
+  let src = raw
     .replace(/module\.exports\s*=\s*\{\s*Relay\s*\}\s*;?\s*$/, 'module.exports = { Relay, RelayPlayer }\n')
     .replace(/\bversion:\s*this\.options\.version\b,/, 'version: this.options.upstreamVersion || this.options.version,')
+    .replace(/\bthis\.server\.deserializer\b/g, 'this.deserializer')
+    .replace(/\bthis\.server\.serializer\b/g, 'this.serializer')
+  if (!src.includes('options.realProtocol')) {
+    src = src.replace('const client = new Client(options)', 'options.realProtocol = ds._protocol\n    const client = new Client(options)')
+  }
   if (src !== raw) fs.writeFileSync(file, src)
+  const spfile = require.resolve('bedrock-protocol/src/serverPlayer.js')
+  const sp = fs.readFileSync(spfile, 'utf8')
+  const sp2 = sp.replace('var des = this.server.deserializer.parsePacketBuffer(packet)', 'var des = this.deserializer.parsePacketBuffer(packet)')
+  if (sp2 !== sp) fs.writeFileSync(spfile, sp2)
 }
 patchBedrockProtocol()
 
@@ -27,6 +36,10 @@ const { Relay } = require('bedrock-protocol')
 const { Client } = require('bedrock-protocol/src/client')
 const { createSerializer, createDeserializer } = require('bedrock-protocol/src/transforms/serializer')
 const { RelayPlayer } = require('bedrock-protocol/src/relay')
+const { Versions } = require('bedrock-protocol/src/options')
+const PROTO_TO_VERSION = {}
+for (const [name, proto] of Object.entries(Versions)) if (!(proto in PROTO_TO_VERSION)) PROTO_TO_VERSION[proto] = name
+function versionForProtocol (proto) { return PROTO_TO_VERSION[Number(proto)] || null }
 
 const authSerializer126 = createSerializer('1.26.60')
 const authDeserializer126 = createDeserializer('1.26.60')
@@ -37,8 +50,9 @@ function makeAuth (self, opts) {
     cpos = { x: Number(opts.block.x) + 0.5, y: Number(opts.block.y) + 1.0, z: Number(opts.block.z) + 0.5 }
   }
   if (!cpos) cpos = { x: 0.5, y: 136, z: 0.5 }
-  // 客户端坐标 → 服务端坐标（世界底部 -64，眼高 +1.62）
-  const p = { x: cpos.x, y: Number(cpos.y) - 64 + 1.62, z: cpos.z }
+  // 1.16 老客户端坐标从 0 起算（地表约 136）；1.18 起客户端坐标已经是世界坐标（-64 起），只在 <475 时减 64。
+  const legacy = (self._protocol || 422) < 475
+  const p = { x: cpos.x, y: Number(cpos.y) - (legacy ? 64 : 0) + 1.62, z: cpos.z }
   // 方块坐标原样透传：1.16 客户端发的就是客户端坐标，
   // 但有些测试工具会直接给服务端坐标，究竟减不减 64 交给插件按玩家实际位置择优。
   const block = opts.block
@@ -90,9 +104,11 @@ function logLine (obj) {
 // BDS 的 crossversion 插件会把它改回 2225，并按 422 翻译下行包。
 const origConnect = Client.prototype.connect
 Client.prototype.connect = function () {
+  const real = this.options.realProtocol || this._realProtocol || cfg.login_protocol || 422
+  this._realProtocol = real
   const w = this.write.bind(this)
   this.write = (name, params) => {
-    if (name === 'login') params = { ...params, protocol_version: cfg.login_protocol || 2225 }
+    if (name === 'login') params = { ...params, protocol_version: real }
     return w(name, params)
   }
   return origConnect.call(this)
@@ -110,11 +126,58 @@ class GatewayPlayer extends RelayPlayer {
     this._breakStart = false
     this._breakStop = false
     this._lastAuthLog = 0
+    this._protocol = null
+    this._clientVersion = cfg.downstream_version || '1.16.201'
     logLine({ event: 'connect', address: conn.address, raknet: Number(conn.version || 10), client_version: cfg.downstream_version || '1.16.201', protocol: null })
     this.once('close', (reason) => {
       if (this._authTimer) { clearInterval(this._authTimer); this._authTimer = null }
-      logLine({ event: 'disconnect', address: conn.address, raknet: Number(conn.version || 10), client_version: cfg.downstream_version || '1.16.201', protocol: cfg.login_protocol || 2225, ms: Date.now() - this._connectedAt, reason: String(reason || '') })
+      logLine({ event: 'disconnect', address: conn.address, raknet: Number(conn.version || 10), client_version: this._clientVersion || cfg.downstream_version || '1.16.201', protocol: this._protocol || cfg.login_protocol || 422, ms: Date.now() - this._connectedAt, reason: String(reason || '') })
     })
+  }
+
+  handleClientProtocolVersion (clientVersion) {
+    return !!versionForProtocol(clientVersion)
+  }
+
+  _protoNumber () { return this._protocol || this.options.protocolVersion || 0 }
+  versionLessThan (v) { return this._protoNumber() < (typeof v === 'string' ? Versions[v] : v) }
+  versionGreaterThan (v) { return this._protoNumber() > (typeof v === 'string' ? Versions[v] : v) }
+  versionGreaterThanOrEqualTo (v) { return this._protoNumber() >= (typeof v === 'string' ? Versions[v] : v) }
+  versionLessThanOrEqualTo (v) { return this._protoNumber() <= (typeof v === 'string' ? Versions[v] : v) }
+
+  _switchVersion (proto, version) {
+    this._protocol = proto
+    this._clientVersion = version
+    this.version = version
+    this.serializer = createSerializer(version)
+    this.deserializer = createDeserializer(version)
+    try {
+      const mcData = require('minecraft-data')('bedrock_' + version)
+      this.features = {
+        compressorInHeader: mcData.supportFeature('compressorInPacketHeader'),
+        newLoginIdentityFields: mcData.supportFeature('newLoginIdentityFields')
+      }
+    } catch (e) { /* keep server features */ }
+    logLine({ event: 'version', address: this.connection.address, protocol: proto, version })
+  }
+
+  _detectProtocol (packet) {
+    if (this._protocol || !Buffer.isBuffer(packet) || packet.length < 2) return
+    let i = 0; let id = 0; let shift = 0; let b = 0
+    while (i < packet.length && i < 5) {
+      b = packet[i++]
+      id |= (b & 0x7f) << shift
+      if (!(b & 0x80)) break
+      shift += 7
+    }
+    if ((id !== 1 && id !== 193) || packet.length < i + 4) return
+    const proto = packet.readInt32BE(i)
+    const version = versionForProtocol(proto)
+    if (!version) {
+      logLine({ event: 'unsupported_protocol', address: this.connection.address, protocol: proto })
+      return
+    }
+    this._switchVersion(proto, version)
   }
 
   _pumpAuth () {
@@ -141,13 +204,24 @@ class GatewayPlayer extends RelayPlayer {
     // 只允许旧 RakNet；新客户端直连 BDS，不走这里
     const rv = Number(this.connection.version || 0)
     if (rv && rv >= 11) { this.disconnect('This gateway is for legacy RakNet clients only'); return }
+    this._detectProtocol(packet)
     try {
-      const d = this.server.deserializer.parsePacketBuffer(packet)
+      const d = this.deserializer.parsePacketBuffer(packet)
       const name = d.data.name
       const p = d.data.params || {}
       if (name === 'login') {
         const proto = p.protocol_version
-        logLine({ event: 'login', address: this.connection.address, raknet: Number(this.connection.version || 10), client_version: cfg.downstream_version || '1.16.201', protocol: proto })
+        if (this._protocol !== proto) {
+          const ver = versionForProtocol(proto)
+          if (ver) this._switchVersion(proto, ver)
+        }
+        logLine({ event: 'login', address: this.connection.address, raknet: Number(this.connection.version || 10), client_version: this._clientVersion, protocol: proto })
+      }
+      if (name === 'player_auth_input') {
+        if (p.position) this._pos = { x: p.position.x, y: p.position.y, z: p.position.z }
+        if (p.pitch != null) this._rot = { pitch: p.pitch || 0, yaw: p.yaw || 0, head_yaw: p.head_yaw || 0 }
+        if (p.tick != null) this._tick = Number(p.tick)
+        return
       }
       if (name === 'resource_pack_client_response') {
         this.upstream?.queue('resource_pack_client_response', { response_status: 3, resourcepackids: [] })
@@ -179,16 +253,15 @@ class GatewayPlayer extends RelayPlayer {
 
   readUpstream (packet) {
     try {
-      const d = this.server.deserializer.parsePacketBuffer(packet)
+      const d = this.deserializer.parsePacketBuffer(packet)
       if (d.data.name === 'start_game') {
         const p = d.data.params
         this._rid = Number(p.runtime_entity_id)
         const sp = p.spawn_position
         if (sp) {
-          // 插件下发的 422 StartGame 已经是客户端坐标（地表 ~136）；若拿到服务端坐标（<100）就补 64，
-          // 避免 _pos 在两种坐标系之间来回跳。
+          // 插件下发的 StartGame 按目标协议组织；只有 1.16（<475）客户端才是 0 起算的坐标。
           let sy = Number(sp.y)
-          if (sy < 100) sy += 64
+          if ((this._protocol || 422) < 475 && sy < 100) sy += 64
           this._pos = { x: Number(sp.x) + 0.5, y: sy + 1.0, z: Number(sp.z) + 0.5 }
         }
         const ct = p.current_tick
@@ -228,10 +301,11 @@ const relay = new Relay({
 
 relay.on('join', (down, up) => {
   logLine({ event: 'upstream_join', address: down.connection.address, raknet: Number(down.connection.version || 10),
-    protocol: up.options?.protocolVersion, version: up.options?.version, handshake_ms: Date.now() - down._connectedAt,
+    protocol: down._protocol || up.options?.protocolVersion, version: down._clientVersion || up.options?.version, handshake_ms: Date.now() - down._connectedAt,
     upstream: cfg.upstream_version })
-  up.serializer = createSerializer(cfg.downstream_version || '1.16.201')
-  up.deserializer = createDeserializer(cfg.downstream_version || '1.16.201')
+  const downVersion = down._clientVersion || cfg.downstream_version || '1.16.201'
+  up.serializer = createSerializer(downVersion)
+  up.deserializer = createDeserializer(downVersion)
   up.on('error', (e) => logLine({ event: 'upstream_error', address: down.connection.address, error: e.message }))
   up.on('close', (r) => logLine({ event: 'upstream_close', address: down.connection.address, reason: String(r || '') }))
 })
